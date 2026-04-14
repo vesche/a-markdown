@@ -1,0 +1,17 @@
+; examples/demo.a -- Markdown rendering demo
+
+use markdown
+
+fn main() {
+  let lb = from_code(123)
+  let rb = from_code(125)
+  let bt = from_code(96)
+  let fence = bt + bt + bt
+  let md = "# Welcome to a-markdown\n\nA **Markdown parser** written in the *a language*.\n\n## Features\n\n- Parse Markdown into a block AST\n- Render to **HTML** or `ANSI` terminal output\n- Inline formatting: **bold**, *italic*, `code`, ~~strikethrough~~\n- [Links](https://example.com) and ![images](logo.png)\n\n> Markdown is intended to be as easy-to-read\n> and easy-to-write as possible.\n\n---\n\n### Code blocks\n\n" + fence + "python\ndef greet(name):\n    print(f'Hello, " + lb + "name" + rb + "!')\n" + fence + "\n\n### Ordered list\n\n1. Parse\n2. Transform\n3. Render\n\nThat's it!"
+
+  println("=== HTML Output ===\n")
+  println(markdown.render(md))
+
+  println("\n\n=== Terminal Output ===\n")
+  println(markdown.render_ansi(md))
+}

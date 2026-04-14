@@ -1,0 +1,654 @@
+; a-markdown -- Markdown parser and renderer
+; Converts Markdown to HTML or ANSI terminal output.
+
+; ─── Helpers ───
+
+fn _is_blank(line: str) -> bool {
+  ret len(str.trim(line)) == 0
+}
+
+fn _count_leading(line: str, ch: str) -> int {
+  let chars = str.chars(line)
+  let mut n = 0
+  while n < len(chars) {
+    if chars[n] != ch { ret n }
+    n = n + 1
+  }
+  ret n
+}
+
+fn _strip_prefix(line: str, prefix: str) -> str {
+  if str.starts_with(line, prefix) {
+    ret str.slice(line, len(prefix), len(line))
+  }
+  ret line
+}
+
+fn _is_hr(line: str) -> bool {
+  let t = str.trim(line)
+  if len(t) < 3 { ret false }
+  let chars = str.chars(t)
+  let ch = chars[0]
+  if ch != "-" && ch != "*" && ch != "_" { ret false }
+  let mut i = 0
+  while i < len(chars) {
+    if chars[i] != ch && chars[i] != " " { ret false }
+    i = i + 1
+  }
+  ret true
+}
+
+fn _is_ul_item(line: str) -> bool {
+  if len(line) < 2 { ret false }
+  let c = str.chars(line)
+  ret (c[0] == "-" || c[0] == "*" || c[0] == "+") && c[1] == " "
+}
+
+fn _is_ol_item(line: str) -> bool {
+  let chars = str.chars(line)
+  let mut i = 0
+  while i < len(chars) {
+    if is_digit(chars[i]) {
+      i = i + 1
+      continue
+    }
+    if chars[i] == "." && i > 0 && i + 1 < len(chars) && chars[i + 1] == " " {
+      ret true
+    }
+    ret false
+  }
+  ret false
+}
+
+fn _ol_text(line: str) -> str {
+  let dot = str.find(line, ". ")
+  if dot < 0 { ret line }
+  ret str.slice(line, dot + 2, len(line))
+}
+
+fn _backtick_fence(line: str) -> bool {
+  let t = str.trim(line)
+  ret str.starts_with(t, "```")
+}
+
+fn _fence_lang(line: str) -> str {
+  let t = str.trim(line)
+  let rest = str.slice(t, 3, len(t))
+  ret str.trim(rest)
+}
+
+; ─── Block parser ───
+
+fn _parse_blocks(lines, start: int, end_idx: int) -> [map] {
+  let mut blocks = []
+  let mut i = start
+
+  while i < end_idx {
+    let line = lines[i]
+
+    ; blank line
+    if _is_blank(line) {
+      i = i + 1
+      continue
+    }
+
+    ; fenced code block
+    if _backtick_fence(line) {
+      let lang = _fence_lang(line)
+      let mut code_text = ""
+      i = i + 1
+      while i < end_idx {
+        if _backtick_fence(lines[i]) {
+          i = i + 1
+          break
+        }
+        if len(code_text) > 0 { code_text = code_text + "\n" }
+        code_text = code_text + lines[i]
+        i = i + 1
+      }
+      blocks = push(blocks, #{"tag": "code", "lang": lang, "text": code_text})
+      continue
+    }
+
+    ; ATX heading
+    let hashes = _count_leading(line, "#")
+    if hashes >= 1 && hashes <= 6 && len(line) > hashes && str.chars(line)[hashes] == " " {
+      let text = str.trim(str.slice(line, hashes + 1, len(line)))
+      blocks = push(blocks, #{"tag": "h", "level": hashes, "text": text})
+      i = i + 1
+      continue
+    }
+
+    ; horizontal rule
+    if _is_hr(line) {
+      blocks = push(blocks, #{"tag": "hr"})
+      i = i + 1
+      continue
+    }
+
+    ; blockquote
+    if str.starts_with(line, "> ") || line == ">" {
+      let mut quote_lines = []
+      while i < end_idx {
+        let ql = lines[i]
+        if str.starts_with(ql, "> ") {
+          quote_lines = push(quote_lines, str.slice(ql, 2, len(ql)))
+        } else {
+          if ql == ">" {
+            quote_lines = push(quote_lines, "")
+          } else {
+            break
+          }
+        }
+        i = i + 1
+      }
+      let children = _parse_blocks(quote_lines, 0, len(quote_lines))
+      blocks = push(blocks, #{"tag": "quote", "children": children})
+      continue
+    }
+
+    ; unordered list
+    if _is_ul_item(line) {
+      let mut items = []
+      while i < end_idx && _is_ul_item(lines[i]) {
+        items = push(items, str.slice(lines[i], 2, len(lines[i])))
+        i = i + 1
+      }
+      blocks = push(blocks, #{"tag": "ul", "items": items})
+      continue
+    }
+
+    ; ordered list
+    if _is_ol_item(line) {
+      let mut items = []
+      while i < end_idx && _is_ol_item(lines[i]) {
+        items = push(items, _ol_text(lines[i]))
+        i = i + 1
+      }
+      blocks = push(blocks, #{"tag": "ol", "items": items})
+      continue
+    }
+
+    ; paragraph: accumulate consecutive non-blank lines
+    let mut para = ""
+    while i < end_idx && !_is_blank(lines[i]) && !_backtick_fence(lines[i]) && _count_leading(lines[i], "#") == 0 && !_is_hr(lines[i]) && !str.starts_with(lines[i], "> ") && !_is_ul_item(lines[i]) && !_is_ol_item(lines[i]) {
+      if len(para) > 0 { para = para + " " }
+      para = para + lines[i]
+      i = i + 1
+    }
+    if len(para) > 0 {
+      blocks = push(blocks, #{"tag": "p", "text": para})
+    }
+  }
+
+  ret blocks
+}
+
+fn parse(text: str) -> [map] {
+  let lines = str.lines(text)
+  ret _parse_blocks(lines, 0, len(lines))
+}
+
+; ─── HTML escape ───
+
+fn _html_escape(text: str) -> str {
+  let mut out = text
+  out = str.replace(out, "&", "&amp;")
+  out = str.replace(out, "<", "&lt;")
+  out = str.replace(out, ">", "&gt;")
+  out = str.replace(out, "\"", "&quot;")
+  ret out
+}
+
+; ─── Inline HTML renderer ───
+
+fn _render_inline_html(text: str) -> str {
+  let chars = str.chars(text)
+  let n = len(chars)
+  let mut out = ""
+  let mut i = 0
+
+  while i < n {
+    let c = chars[i]
+
+    ; backtick code span
+    if c == "`" {
+      let mut j = i + 1
+      while j < n && chars[j] != "`" { j = j + 1 }
+      if j < n {
+        let code_text = str.join(slice(chars, i + 1, j), "")
+        out = out + "<code>" + _html_escape(code_text) + "</code>"
+        i = j + 1
+        continue
+      }
+    }
+
+    ; image ![alt](url)
+    if c == "!" && i + 1 < n && chars[i + 1] == "[" {
+      let mut j = i + 2
+      while j < n && chars[j] != "]" { j = j + 1 }
+      if j + 1 < n && chars[j + 1] == "(" {
+        let alt = str.join(slice(chars, i + 2, j), "")
+        let mut k = j + 2
+        while k < n && chars[k] != ")" { k = k + 1 }
+        if k < n {
+          let url = str.join(slice(chars, j + 2, k), "")
+          out = out + "<img src=\"" + _html_escape(url) + "\" alt=\"" + _html_escape(alt) + "\">"
+          i = k + 1
+          continue
+        }
+      }
+    }
+
+    ; link [text](url)
+    if c == "[" {
+      let mut j = i + 1
+      while j < n && chars[j] != "]" { j = j + 1 }
+      if j + 1 < n && chars[j + 1] == "(" {
+        let link_text = str.join(slice(chars, i + 1, j), "")
+        let mut k = j + 2
+        while k < n && chars[k] != ")" { k = k + 1 }
+        if k < n {
+          let url = str.join(slice(chars, j + 2, k), "")
+          out = out + "<a href=\"" + _html_escape(url) + "\">" + _render_inline_html(link_text) + "</a>"
+          i = k + 1
+          continue
+        }
+      }
+    }
+
+    ; strikethrough ~~
+    if c == "~" && i + 1 < n && chars[i + 1] == "~" {
+      let mut j = i + 2
+      let mut found = false
+      while j + 1 < n {
+        if chars[j] == "~" && chars[j + 1] == "~" {
+          found = true
+          break
+        }
+        j = j + 1
+      }
+      if found {
+        let inner = str.join(slice(chars, i + 2, j), "")
+        out = out + "<del>" + _render_inline_html(inner) + "</del>"
+        i = j + 2
+        continue
+      }
+    }
+
+    ; bold ** or __
+    if (c == "*" && i + 1 < n && chars[i + 1] == "*") || (c == "_" && i + 1 < n && chars[i + 1] == "_") {
+      let marker = c
+      let mut j = i + 2
+      let mut found = false
+      while j + 1 < n {
+        if chars[j] == marker && chars[j + 1] == marker {
+          found = true
+          break
+        }
+        j = j + 1
+      }
+      if found {
+        let inner = str.join(slice(chars, i + 2, j), "")
+        out = out + "<strong>" + _render_inline_html(inner) + "</strong>"
+        i = j + 2
+        continue
+      }
+    }
+
+    ; italic * or _
+    if c == "*" || c == "_" {
+      let marker = c
+      let mut j = i + 1
+      let mut found = false
+      while j < n {
+        if chars[j] == marker {
+          found = true
+          break
+        }
+        j = j + 1
+      }
+      if found && j > i + 1 {
+        let inner = str.join(slice(chars, i + 1, j), "")
+        out = out + "<em>" + _render_inline_html(inner) + "</em>"
+        i = j + 1
+        continue
+      }
+    }
+
+    ; HTML entity escaping
+    if c == "&" {
+      out = out + "&amp;"
+      i = i + 1
+      continue
+    }
+    if c == "<" {
+      out = out + "&lt;"
+      i = i + 1
+      continue
+    }
+    if c == ">" {
+      out = out + "&gt;"
+      i = i + 1
+      continue
+    }
+
+    out = out + c
+    i = i + 1
+  }
+
+  ret out
+}
+
+; ─── HTML block renderer ───
+
+fn _block_to_html(block: map) -> str {
+  let tag = map.get(block, "tag")
+
+  if tag == "h" {
+    let level = to_str(map.get(block, "level"))
+    let text = _render_inline_html(map.get(block, "text"))
+    ret "<h" + level + ">" + text + "</h" + level + ">"
+  }
+
+  if tag == "p" {
+    ret "<p>" + _render_inline_html(map.get(block, "text")) + "</p>"
+  }
+
+  if tag == "code" {
+    let lang = map.get(block, "lang")
+    let escaped = _html_escape(map.get(block, "text"))
+    if len(lang) > 0 {
+      ret "<pre><code class=\"language-" + _html_escape(lang) + "\">" + escaped + "</code></pre>"
+    }
+    ret "<pre><code>" + escaped + "</code></pre>"
+  }
+
+  if tag == "hr" {
+    ret "<hr>"
+  }
+
+  if tag == "quote" {
+    let children = map.get(block, "children")
+    let mut inner = ""
+    let mut ci = 0
+    while ci < len(children) {
+      inner = inner + _block_to_html(children[ci])
+      ci = ci + 1
+    }
+    ret "<blockquote>" + inner + "</blockquote>"
+  }
+
+  if tag == "ul" {
+    let items = map.get(block, "items")
+    let mut out = "<ul>"
+    let mut li = 0
+    while li < len(items) {
+      out = out + "<li>" + _render_inline_html(items[li]) + "</li>"
+      li = li + 1
+    }
+    ret out + "</ul>"
+  }
+
+  if tag == "ol" {
+    let items = map.get(block, "items")
+    let mut out = "<ol>"
+    let mut li = 0
+    while li < len(items) {
+      out = out + "<li>" + _render_inline_html(items[li]) + "</li>"
+      li = li + 1
+    }
+    ret out + "</ol>"
+  }
+
+  ret ""
+}
+
+fn to_html(blocks) -> str {
+  let mut out = ""
+  let mut i = 0
+  while i < len(blocks) {
+    if i > 0 { out = out + "\n" }
+    out = out + _block_to_html(blocks[i])
+    i = i + 1
+  }
+  ret out
+}
+
+; ─── ANSI helpers ───
+
+fn _ansi(code: str) -> str {
+  ret from_code(27) + "[" + code + "m"
+}
+
+fn _ansi_reset() -> str { ret _ansi("0") }
+fn _ansi_bold() -> str { ret _ansi("1") }
+fn _ansi_dim() -> str { ret _ansi("2") }
+fn _ansi_italic() -> str { ret _ansi("3") }
+fn _ansi_underline() -> str { ret _ansi("4") }
+fn _ansi_strikethrough() -> str { ret _ansi("9") }
+fn _ansi_cyan() -> str { ret _ansi("36") }
+fn _ansi_yellow() -> str { ret _ansi("33") }
+fn _ansi_green() -> str { ret _ansi("32") }
+fn _ansi_magenta() -> str { ret _ansi("35") }
+
+; ─── Inline ANSI renderer ───
+
+fn _render_inline_ansi(text: str) -> str {
+  let chars = str.chars(text)
+  let n = len(chars)
+  let mut out = ""
+  let mut i = 0
+
+  while i < n {
+    let c = chars[i]
+
+    ; backtick code span
+    if c == "`" {
+      let mut j = i + 1
+      while j < n && chars[j] != "`" { j = j + 1 }
+      if j < n {
+        let code_text = str.join(slice(chars, i + 1, j), "")
+        out = out + _ansi_dim() + code_text + _ansi_reset()
+        i = j + 1
+        continue
+      }
+    }
+
+    ; image ![alt](url)
+    if c == "!" && i + 1 < n && chars[i + 1] == "[" {
+      let mut j = i + 2
+      while j < n && chars[j] != "]" { j = j + 1 }
+      if j + 1 < n && chars[j + 1] == "(" {
+        let alt = str.join(slice(chars, i + 2, j), "")
+        let mut k = j + 2
+        while k < n && chars[k] != ")" { k = k + 1 }
+        if k < n {
+          let url = str.join(slice(chars, j + 2, k), "")
+          out = out + _ansi_magenta() + "[img: " + alt + "]" + _ansi_reset() + " " + _ansi_dim() + url + _ansi_reset()
+          i = k + 1
+          continue
+        }
+      }
+    }
+
+    ; link [text](url)
+    if c == "[" {
+      let mut j = i + 1
+      while j < n && chars[j] != "]" { j = j + 1 }
+      if j + 1 < n && chars[j + 1] == "(" {
+        let link_text = str.join(slice(chars, i + 1, j), "")
+        let mut k = j + 2
+        while k < n && chars[k] != ")" { k = k + 1 }
+        if k < n {
+          let url = str.join(slice(chars, j + 2, k), "")
+          out = out + _ansi_underline() + _ansi_cyan() + link_text + _ansi_reset() + " (" + _ansi_dim() + url + _ansi_reset() + ")"
+          i = k + 1
+          continue
+        }
+      }
+    }
+
+    ; strikethrough ~~
+    if c == "~" && i + 1 < n && chars[i + 1] == "~" {
+      let mut j = i + 2
+      let mut found = false
+      while j + 1 < n {
+        if chars[j] == "~" && chars[j + 1] == "~" {
+          found = true
+          break
+        }
+        j = j + 1
+      }
+      if found {
+        let inner = str.join(slice(chars, i + 2, j), "")
+        out = out + _ansi_strikethrough() + inner + _ansi_reset()
+        i = j + 2
+        continue
+      }
+    }
+
+    ; bold ** or __
+    if (c == "*" && i + 1 < n && chars[i + 1] == "*") || (c == "_" && i + 1 < n && chars[i + 1] == "_") {
+      let marker = c
+      let mut j = i + 2
+      let mut found = false
+      while j + 1 < n {
+        if chars[j] == marker && chars[j + 1] == marker {
+          found = true
+          break
+        }
+        j = j + 1
+      }
+      if found {
+        let inner = str.join(slice(chars, i + 2, j), "")
+        out = out + _ansi_bold() + _render_inline_ansi(inner) + _ansi_reset()
+        i = j + 2
+        continue
+      }
+    }
+
+    ; italic * or _
+    if c == "*" || c == "_" {
+      let marker = c
+      let mut j = i + 1
+      let mut found = false
+      while j < n {
+        if chars[j] == marker {
+          found = true
+          break
+        }
+        j = j + 1
+      }
+      if found && j > i + 1 {
+        let inner = str.join(slice(chars, i + 1, j), "")
+        out = out + _ansi_italic() + _render_inline_ansi(inner) + _ansi_reset()
+        i = j + 1
+        continue
+      }
+    }
+
+    out = out + c
+    i = i + 1
+  }
+
+  ret out
+}
+
+; ─── ANSI block renderer ───
+
+fn _block_to_ansi(block: map) -> str {
+  let tag = map.get(block, "tag")
+
+  if tag == "h" {
+    let level = map.get(block, "level")
+    let text = _render_inline_ansi(map.get(block, "text"))
+    if level == 1 {
+      ret _ansi_bold() + _ansi_cyan() + text + _ansi_reset()
+    }
+    if level == 2 {
+      ret _ansi_bold() + _ansi_green() + text + _ansi_reset()
+    }
+    ret _ansi_bold() + _ansi_yellow() + text + _ansi_reset()
+  }
+
+  if tag == "p" {
+    ret _render_inline_ansi(map.get(block, "text"))
+  }
+
+  if tag == "code" {
+    let lang = map.get(block, "lang")
+    let header = _ansi_dim() + "```" + lang + _ansi_reset()
+    let body = _ansi_dim() + map.get(block, "text") + _ansi_reset()
+    let footer = _ansi_dim() + "```" + _ansi_reset()
+    ret header + "\n" + body + "\n" + footer
+  }
+
+  if tag == "hr" {
+    ret _ansi_dim() + "────────────────────────────────" + _ansi_reset()
+  }
+
+  if tag == "quote" {
+    let children = map.get(block, "children")
+    let mut lines = []
+    let mut ci = 0
+    while ci < len(children) {
+      let rendered = _block_to_ansi(children[ci])
+      let rlines = str.lines(rendered)
+      let mut ri = 0
+      while ri < len(rlines) {
+        lines = push(lines, _ansi_dim() + "  | " + _ansi_reset() + rlines[ri])
+        ri = ri + 1
+      }
+      ci = ci + 1
+    }
+    ret str.join(lines, "\n")
+  }
+
+  if tag == "ul" {
+    let items = map.get(block, "items")
+    let mut out = ""
+    let mut li = 0
+    while li < len(items) {
+      if li > 0 { out = out + "\n" }
+      out = out + "  " + _ansi_dim() + "- " + _ansi_reset() + _render_inline_ansi(items[li])
+      li = li + 1
+    }
+    ret out
+  }
+
+  if tag == "ol" {
+    let items = map.get(block, "items")
+    let mut out = ""
+    let mut li = 0
+    while li < len(items) {
+      if li > 0 { out = out + "\n" }
+      out = out + "  " + _ansi_dim() + to_str(li + 1) + ". " + _ansi_reset() + _render_inline_ansi(items[li])
+      li = li + 1
+    }
+    ret out
+  }
+
+  ret ""
+}
+
+fn to_ansi(blocks) -> str {
+  let mut out = ""
+  let mut i = 0
+  while i < len(blocks) {
+    if i > 0 { out = out + "\n\n" }
+    out = out + _block_to_ansi(blocks[i])
+    i = i + 1
+  }
+  ret out
+}
+
+; ─── Public convenience API ───
+
+fn render(text: str) -> str {
+  ret to_html(parse(text))
+}
+
+fn render_ansi(text: str) -> str {
+  ret to_ansi(parse(text))
+}

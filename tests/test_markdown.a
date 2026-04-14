@@ -1,0 +1,159 @@
+; tests/test_markdown.a -- Test suite for a-markdown
+
+use markdown
+
+fn assert_eq(a, b) {
+  if to_str(a) != to_str(b) {
+    fail("FAIL: expected " + to_str(b) + ", got " + to_str(a))
+  }
+}
+
+fn assert_contains(haystack: str, needle: str) {
+  if !str.contains(haystack, needle) {
+    fail("FAIL: expected to contain '" + needle + "' in: " + haystack)
+  }
+}
+
+fn main() {
+  ; --- Block parser tests ---
+
+  ; headings
+  let h1 = markdown.parse("# Hello")
+  assert_eq(len(h1), 1)
+  assert_eq(map.get(h1[0], "tag"), "h")
+  assert_eq(map.get(h1[0], "level"), 1)
+  assert_eq(map.get(h1[0], "text"), "Hello")
+
+  let h3 = markdown.parse("### Third level")
+  assert_eq(map.get(h3[0], "level"), 3)
+  assert_eq(map.get(h3[0], "text"), "Third level")
+
+  ; paragraph
+  let p = markdown.parse("Hello world.\nSecond line.")
+  assert_eq(len(p), 1)
+  assert_eq(map.get(p[0], "tag"), "p")
+  assert_eq(map.get(p[0], "text"), "Hello world. Second line.")
+
+  ; code block
+  let code = markdown.parse("```js\nlet x = 1\n```")
+  assert_eq(len(code), 1)
+  assert_eq(map.get(code[0], "tag"), "code")
+  assert_eq(map.get(code[0], "lang"), "js")
+  assert_eq(map.get(code[0], "text"), "let x = 1")
+
+  ; code block no lang
+  let code2 = markdown.parse("```\nhello\nworld\n```")
+  assert_eq(map.get(code2[0], "lang"), "")
+  assert_eq(map.get(code2[0], "text"), "hello\nworld")
+
+  ; horizontal rule
+  let hr1 = markdown.parse("---")
+  assert_eq(len(hr1), 1)
+  assert_eq(map.get(hr1[0], "tag"), "hr")
+
+  let hr2 = markdown.parse("***")
+  assert_eq(map.get(hr2[0], "tag"), "hr")
+
+  let hr3 = markdown.parse("___")
+  assert_eq(map.get(hr3[0], "tag"), "hr")
+
+  ; unordered list
+  let ul = markdown.parse("- one\n- two\n- three")
+  assert_eq(len(ul), 1)
+  assert_eq(map.get(ul[0], "tag"), "ul")
+  let ul_items = map.get(ul[0], "items")
+  assert_eq(len(ul_items), 3)
+  assert_eq(ul_items[0], "one")
+  assert_eq(ul_items[2], "three")
+
+  ; ordered list
+  let ol = markdown.parse("1. first\n2. second")
+  assert_eq(len(ol), 1)
+  assert_eq(map.get(ol[0], "tag"), "ol")
+  let ol_items = map.get(ol[0], "items")
+  assert_eq(len(ol_items), 2)
+  assert_eq(ol_items[0], "first")
+
+  ; blockquote
+  let bq = markdown.parse("> Hello\n> World")
+  assert_eq(len(bq), 1)
+  assert_eq(map.get(bq[0], "tag"), "quote")
+  let bq_children = map.get(bq[0], "children")
+  assert_eq(len(bq_children), 1)
+  assert_eq(map.get(bq_children[0], "tag"), "p")
+
+  ; multiple blocks
+  let multi = markdown.parse("# Title\n\nParagraph.\n\n- a\n- b\n\n---")
+  assert_eq(len(multi), 4)
+
+  ; --- HTML rendering tests ---
+
+  ; heading html
+  let hhtml = markdown.render("# Hello")
+  assert_eq(hhtml, "<h1>Hello</h1>")
+
+  ; paragraph html
+  let phtml = markdown.render("Hello world.")
+  assert_eq(phtml, "<p>Hello world.</p>")
+
+  ; bold
+  assert_contains(markdown.render("**bold**"), "<strong>bold</strong>")
+
+  ; italic
+  assert_contains(markdown.render("*italic*"), "<em>italic</em>")
+
+  ; code span
+  assert_contains(markdown.render("`code`"), "<code>code</code>")
+
+  ; link
+  assert_contains(markdown.render("[text](url)"), "<a href=\"url\">text</a>")
+
+  ; image
+  assert_contains(markdown.render("![alt](img.png)"), "<img src=\"img.png\" alt=\"alt\">")
+
+  ; strikethrough
+  assert_contains(markdown.render("~~deleted~~"), "<del>deleted</del>")
+
+  ; HTML escaping
+  assert_contains(markdown.render("<script>"), "&lt;script&gt;")
+  assert_contains(markdown.render("a & b"), "&amp;")
+
+  ; code block html
+  let cbhtml = markdown.render("```python\nx = 1\n```")
+  assert_contains(cbhtml, "<pre><code class=\"language-python\">")
+  assert_contains(cbhtml, "x = 1")
+
+  ; list html
+  let ulhtml = markdown.render("- a\n- b")
+  assert_contains(ulhtml, "<ul>")
+  assert_contains(ulhtml, "<li>a</li>")
+
+  let olhtml = markdown.render("1. a\n2. b")
+  assert_contains(olhtml, "<ol>")
+  assert_contains(olhtml, "<li>a</li>")
+
+  ; hr html
+  assert_eq(markdown.render("---"), "<hr>")
+
+  ; blockquote html
+  let bqhtml = markdown.render("> Hello")
+  assert_contains(bqhtml, "<blockquote>")
+  assert_contains(bqhtml, "Hello")
+
+  ; mixed inline
+  let mixed = markdown.render("This is **bold** and *italic* and `code`.")
+  assert_contains(mixed, "<strong>bold</strong>")
+  assert_contains(mixed, "<em>italic</em>")
+  assert_contains(mixed, "<code>code</code>")
+
+  ; --- ANSI rendering tests ---
+
+  ; ANSI output is non-empty
+  let ansi = markdown.render_ansi("# Hello\n\n**bold** and *italic*")
+  assert_eq(len(ansi) > 0, true)
+  assert_contains(ansi, "Hello")
+  assert_contains(ansi, "bold")
+  assert_contains(ansi, "italic")
+
+  println("all markdown tests passed")
+}
